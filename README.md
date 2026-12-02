@@ -12,11 +12,7 @@
   <p>
     <a href="https://github.com/dev-xo/remix-auth-totp/tree/main/docs#getting-started"><strong>Get Started »</strong></a>
     <br/><br/>
-    <a href="https://totp.devxo.workers.dev/">Live Demo</a>
-    ·
     <a href="https://github.com/dev-xo/remix-auth-totp/tree/main/docs">Documentation</a>
-    ·
-    <a href="https://github.com/dev-xo/remix-auth-totp/blob/main/docs/examples.md">Examples</a>
   </p>
 </div>
 
@@ -33,21 +29,18 @@ npm install remix-auth-totp
 - **⭐ Remix & React Router v7** - Out of the box support.
 - **📧 Built-In Magic Links** - One-click authentication.
 - **⛅ Cloudflare Support** - Cloudflare compatibility.
-- **🔐 Secure** - Time-based encrypted codes.
-- **🛡 Bulletproof** - Crafted in strict TypeScript with high test coverage.
-- **😌 Easy to Set Up** - Official starter templates.
+- **🔐 Time-based codes** - Uses encrypted sign-in challenges.
 - **🚀 Remix Auth Foundation** - Built on a solid foundation.
-
-## [Live Demo](https://totp.devxo.workers.dev/)
-
-[![Remix Auth TOTP](https://raw.githubusercontent.com/dev-xo/dev-xo/main/remix-auth-totp/demo-thumbnail.png)](https://totp.devxo.workers.dev/)
 
 ## Getting Started
 
 Please, read the [Getting Started Documentation](https://github.com/dev-xo/remix-auth-totp/tree/main/docs#remix-auth-totp-documentation) in order to set up **Remix Auth TOTP** in your application.
 
-> [!TIP]
-> As a faster alternative, you can start with one of the [Example Templates](https://github.com/dev-xo/remix-auth-totp/blob/main/docs/examples.md).
+## Upgrading from 4.0.0
+
+Upgrade to `4.0.1` for the email verification fix. The strategy verifies the recipient from the encrypted challenge for both typed codes and magic links. Each magic link is tied to the challenge that issued it, and each challenge uses a fresh TOTP secret.
+
+Users with a pending code or magic link issued before the upgrade must request a new one. This release also updates the TOTP, cookie, and encryption dependencies. On Node.js, the package requires Node 20 or later and supports Remix Auth `^4.1.0` and `^5.0.0`. The setup guide shows registration for both versions.
 
 ## Support
 

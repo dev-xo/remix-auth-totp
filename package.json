@@ -1,6 +1,6 @@
 {
   "name": "remix-auth-totp",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "type": "module",
   "description": "A Time-Based One-Time Password (TOTP) Authentication Strategy for Remix-Auth.",
   "author": "Daniel Kanem <devxo@mail.com> (https://twitter.com/DanielKanem)",
@@ -18,13 +18,13 @@
   ],
   "scripts": {
     "build": "tsc --project tsconfig.json",
-    "lint": "eslint --ext .ts,.tsx src/",
-    "typecheck": "tsc -b",
+    "lint": "eslint src/",
+    "typecheck": "tsc --noEmit",
     "format": "prettier --write .",
-    "test": "vitest --reporter verbose",
+    "test": "vitest run --reporter verbose",
     "test:cov": "vitest run --coverage",
-    "validate": "npm run lint && npm run typecheck && npx vitest --watch=false",
-    "prepare": "husky install && npm run build",
+    "validate": "npm run lint && npm run typecheck && vitest run",
+    "prepare": "husky && npm run build",
     "prepublishOnly": "npm run validate && npm run build"
   },
   "files": [
@@ -32,34 +32,27 @@
     "package.json",
     "README.md"
   ],
-  "eslintIgnore": [
-    "/node_modules",
-    "/dist",
-    "/public/dist"
-  ],
   "dependencies": {
-    "@epic-web/totp": "^2.0.0",
-    "@mjackson/headers": "^0.8.0",
+    "@epic-web/totp": "^4.0.1",
+    "@mjackson/headers": "^0.11.1",
     "base32-encode": "^2.0.0",
-    "jose": "^5.8.0"
+    "jose": "^6.2.19"
   },
   "peerDependencies": {
-    "remix-auth": "^4.1.0"
+    "remix-auth": "^4.1.0 || ^5.0.0"
   },
   "devDependencies": {
-    "@types/node": "^20.16.2",
-    "@typescript-eslint/eslint-plugin": "^5.62.0",
-    "@typescript-eslint/parser": "^5.62.0",
-    "@vitest/coverage-v8": "1.0.0-beta.3",
-    "eslint": "^8.57.0",
-    "eslint-config-prettier": "^8.10.0",
-    "eslint-plugin-prettier": "^4.2.1",
-    "husky": "^8.0.3",
-    "prettier": "^2.8.8",
-    "typescript": "^5.5.4",
-    "vite": "^4.5.3",
-    "vite-tsconfig-paths": "^4.3.2",
-    "vitest": "^1.6.0"
+    "@types/node": "^20.19.43",
+    "@typescript-eslint/eslint-plugin": "^8.74.0",
+    "@typescript-eslint/parser": "^8.74.0",
+    "@vitest/coverage-v8": "4.1.12",
+    "eslint": "^10.16.0",
+    "eslint-config-prettier": "^10.1.9",
+    "husky": "^9.1.7",
+    "prettier": "^3.10.1",
+    "typescript": "~6.0.3",
+    "vite": "^8.4.1",
+    "vitest": "4.1.12"
   },
   "engines": {
     "node": ">=20"

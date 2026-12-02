@@ -10,6 +10,7 @@ import {
   coerceToOptionalNonEmptyString,
   assertTOTPData,
   asJweKey,
+  type TOTPChallengeData,
 } from './utils.js'
 import { STRATEGY_NAME, FORM_FIELDS, ERRORS } from './constants.js'
 
@@ -49,8 +50,7 @@ export interface TOTPCookieData {
  */
 export interface TOTPGenerationOptions {
   /**
-   * The secret used to generate the TOTP.
-   * It should be Base32 encoded (Feel free to use: https://npm.im/thirty-two).
+   * Optional Base32 seed used to derive a fresh secret for each challenge.
    *
    * Defaults to a random Base32 secret.
    * @default random
@@ -65,7 +65,7 @@ export interface TOTPGenerationOptions {
 
   /**
    * The character set used to generate the TOTP.
-   * @default 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+   * @default 'abcdefghijklmnpqrstuvwxyzABCDEFGHIJKLMNPQRSTUVWXYZ123456789'
    */
   charSet?: string
 
@@ -82,7 +82,8 @@ export interface TOTPGenerationOptions {
   period?: number
 
   /**
-   * The max number of attempts the user can try to verify the TOTP.
+   * The number of invalid magic-link tokens allowed by the cookie counter.
+   * Apply server-side rate limiting to login and verification routes.
    * @default 3
    */
   maxAttempts?: number
@@ -252,7 +253,7 @@ export interface TOTPStrategyOptions {
  */
 export interface TOTPVerifyParams {
   /**
-   * The email address provided by the user.
+   * The recipient authenticated by the encrypted TOTP challenge.
    */
   email: string
 
@@ -280,6 +281,15 @@ interface MagicLinkParams {
    * The TOTP expiry date.
    */
   expires: number
+
+  /** The challenge that issued this magic link. */
+  challengeId: string
+}
+
+const TOTP_JWE_HEADER = { alg: 'dir', enc: 'A256GCM' }
+const TOTP_JWE_OPTIONS = {
+  keyManagementAlgorithms: [TOTP_JWE_HEADER.alg],
+  contentEncryptionAlgorithms: [TOTP_JWE_HEADER.enc],
 }
 
 /**
@@ -455,7 +465,7 @@ export class TOTPStrategy<User> extends Strategy<User, TOTPVerifyParams> {
 
   constructor(
     options: TOTPStrategyOptions,
-    verify: Strategy.VerifyFunction<User, TOTPVerifyParams>,
+    protected verify: (params: TOTPVerifyParams) => Promise<User>,
   ) {
     super(verify)
     this.secret = options.secret
@@ -585,18 +595,19 @@ export class TOTPStrategy<User> extends Strategy<User, TOTPVerifyParams> {
       }
 
       // Try to get the TOTP code either from the form data or the magic link.
-      const { code: linkCode, expires: linkExpires } = await this._getMagicLinkCode(
-        request,
-        sessionTotp,
-      )
-      const code = formDataCode ?? linkCode
+      const magicLink = await this._readMagicLink(request, sessionTotp)
+      const code = formDataCode ?? magicLink?.code
 
       if (code) {
         if (!sessionEmail) throw new Error(this.customErrors.missingSessionEmail)
         if (!sessionTotp) throw new Error(this.customErrors.missingSessionTotp)
 
-        // Validate the TOTP.
-        await this._validateTOTP({ code, sessionTotp, store, urlExpires: linkExpires })
+        const verifiedEmail = await this._validateTOTP({
+          code,
+          sessionEmail,
+          sessionTotp,
+          magicLink,
+        })
 
         // Clear TOTP data since user verified successfully.
         store.setEmail(undefined)
@@ -604,7 +615,7 @@ export class TOTPStrategy<User> extends Strategy<User, TOTPVerifyParams> {
         store.setError(undefined)
 
         // Call the verify method, allowing developers to handle the user.
-        await this.verify({ email: sessionEmail, formData, request })
+        await this.verify({ email: verifiedEmail, formData, request })
 
         // Redirect to the success URL.
         throw redirect(this._successRedirect, {
@@ -657,76 +668,55 @@ export class TOTPStrategy<User> extends Strategy<User, TOTPVerifyParams> {
   }
 
   /**
-   * Validates the TOTP.
-   * @param code - The TOTP code.
-   * @param sessionTotp - The TOTP session data.
-   * @param store - The TOTP store.
-   * @param urlExpires - The TOTP code expiry date in milliseconds.
+   * Validates the TOTP and returns the recipient from the encrypted challenge.
    */
   private async _validateTOTP({
     code,
+    sessionEmail,
     sessionTotp,
-    store,
-    urlExpires,
+    magicLink,
   }: {
     code: string
+    sessionEmail: string
     sessionTotp: TOTPCookieData
-    store: TOTPStore
-    urlExpires?: number
+    magicLink?: MagicLinkParams
   }) {
-    try {
-      // Check if the TOTP is expired from the URL.
-      if (urlExpires) {
-        const dateNow = Date.now()
-        if (dateNow > urlExpires) {
-          throw new Error(this.customErrors.expiredTotp)
-        }
-      }
+    if (magicLink && Date.now() > magicLink.expires) {
+      throw new Error(this.customErrors.expiredTotp)
+    }
 
-      // Decrypt the TOTP data from the Cookie.
-      // https://github.com/panva/jose/blob/main/docs/jwe/compact/decrypt/functions/compactDecrypt.md
+    let totpData: TOTPChallengeData
+    try {
       const { plaintext } = await jose.compactDecrypt(
         sessionTotp.jwe,
         asJweKey(this.secret),
+        TOTP_JWE_OPTIONS,
       )
-      const totpData = JSON.parse(new TextDecoder().decode(plaintext))
-      assertTOTPData(totpData)
-
-      // Check if the TOTP is expired from the Cookie.
-      const dateNow = Date.now()
-      const isExpired = dateNow - totpData.createdAt > this.totpGeneration.period * 1000
-
-      if (isExpired) {
-        throw new Error(this.customErrors.expiredTotp)
-      }
-
-      // Check if the TOTP is valid.
-      const isValid = await verifyTOTP({
-        ...this.totpGeneration,
-        secret: totpData.secret,
-        otp: code,
-      })
-
-      if (!isValid) {
-        throw new Error(this.customErrors.invalidTotp)
-      }
-    } catch (error) {
-      if (error instanceof Error && error.message === this.customErrors.expiredTotp) {
-        store.setTOTP(undefined)
-        store.setError(this.customErrors.expiredTotp)
-      } else {
-        store.setError(
-          error instanceof Error ? error.message : this.customErrors.invalidTotp,
-        )
-      }
-
-      // Redirect to the failure URL with the updated store.
-      throw redirect(this._failureRedirect, {
-        headers: {
-          'Set-Cookie': store.commit(this.cookieOptions),
-        },
-      })
+      const payload: unknown = JSON.parse(new TextDecoder().decode(plaintext))
+      assertTOTPData(payload, sessionEmail)
+      totpData = payload
+    } catch {
+      throw new Error(this.customErrors.invalidTotp)
     }
+
+    if (magicLink && magicLink.challengeId !== totpData.challengeId) {
+      throw new Error(this.customErrors.invalidTotp)
+    }
+
+    if (Date.now() - totpData.createdAt > this.totpGeneration.period * 1000) {
+      throw new Error(this.customErrors.expiredTotp)
+    }
+
+    const isValid = await verifyTOTP({
+      ...this.totpGeneration,
+      secret: totpData.secret,
+      otp: code,
+    })
+    if (!isValid) {
+      throw new Error(this.customErrors.invalidTotp)
+    }
+
+    return totpData.email
   }
 
   /**
@@ -741,17 +731,18 @@ export class TOTPStrategy<User> extends Strategy<User, TOTPVerifyParams> {
 
     const { otp: code, secret } = await generateTOTP({
       ...this.totpGeneration,
-      secret: this.totpGeneration.secret ?? generateSecret(),
+      secret: await generateSecret(this.totpGeneration.secret),
     })
-    const totpData: TOTPData = { secret, createdAt: Date.now() }
+    const challengeId = crypto.randomUUID()
+    const totpData: TOTPChallengeData = { secret, createdAt: Date.now(), email, challengeId }
 
     const jwe = await new jose.CompactEncrypt(
       new TextEncoder().encode(JSON.stringify(totpData)),
     )
-      .setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+      .setProtectedHeader(TOTP_JWE_HEADER)
       .encrypt(asJweKey(this.secret))
 
-    const magicLink = await this._generateMagicLink({ code, request })
+    const magicLink = await this._generateMagicLink({ code, challengeId, request })
 
     return {
       code,
@@ -768,7 +759,7 @@ export class TOTPStrategy<User> extends Strategy<User, TOTPVerifyParams> {
   private async _encryptUrlParams(params: MagicLinkParams): Promise<string> {
     const payload = new TextEncoder().encode(JSON.stringify(params))
     return await new jose.CompactEncrypt(payload)
-      .setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+      .setProtectedHeader(TOTP_JWE_HEADER)
       .encrypt(asJweKey(this.secret))
   }
 
@@ -782,15 +773,25 @@ export class TOTPStrategy<User> extends Strategy<User, TOTPVerifyParams> {
     sessionTotp?: TOTPCookieData,
   ): Promise<MagicLinkParams> {
     try {
-      const { plaintext } = await jose.compactDecrypt(encrypted, asJweKey(this.secret))
+      const { plaintext } = await jose.compactDecrypt(
+        encrypted,
+        asJweKey(this.secret),
+        TOTP_JWE_OPTIONS,
+      )
       const params = JSON.parse(new TextDecoder().decode(plaintext))
 
-      if (!params?.code || !params?.expires || typeof params.expires !== 'number') {
+      if (
+        typeof params?.code !== 'string' ||
+        !params.code ||
+        !Number.isFinite(params.expires) ||
+        typeof params.challengeId !== 'string' ||
+        !params.challengeId
+      ) {
         throw new Error('Invalid magic-link format.')
       }
 
       return params
-    } catch (error) {
+    } catch {
       if (!sessionTotp || sessionTotp.attempts < this.totpGeneration.maxAttempts) {
         if (sessionTotp) {
           sessionTotp.attempts += 1
@@ -805,14 +806,17 @@ export class TOTPStrategy<User> extends Strategy<User, TOTPVerifyParams> {
   /**
    * Generates the magic link.
    * @param code - The TOTP code.
+   * @param challengeId - The challenge that issued the magic link.
    * @param request - The request object.
    * @returns The magic link.
    */
   private async _generateMagicLink({
     code,
+    challengeId,
     request,
   }: {
     code: string
+    challengeId: string
     request: Request
   }) {
     const url = new URL(this.magicLinkPath ?? '/', new URL(request.url).origin)
@@ -820,6 +824,7 @@ export class TOTPStrategy<User> extends Strategy<User, TOTPVerifyParams> {
     const params: MagicLinkParams = {
       code,
       expires: Date.now() + this.totpGeneration.period * 1000,
+      challengeId,
     }
 
     const encrypted = await this._encryptUrlParams(params)
@@ -829,36 +834,23 @@ export class TOTPStrategy<User> extends Strategy<User, TOTPVerifyParams> {
   }
 
   /**
-   * Gets the magic link code from the request.
+   * Reads the encrypted magic link from the request.
    * @param request - The request object.
-   * @returns The magic link code.
+   * @returns The authenticated magic link parameters.
    */
-  private async _getMagicLinkCode(
+  private async _readMagicLink(
     request: Request,
     sessionTotp?: TOTPCookieData,
-  ): Promise<{ code?: string; expires?: number }> {
-    if (request.method === 'GET') {
-      const url = new URL(request.url)
-      if (url.pathname !== this.magicLinkPath) {
-        throw new Error(ERRORS.INVALID_MAGIC_LINK_PATH)
-      }
+  ): Promise<MagicLinkParams | undefined> {
+    if (request.method !== 'GET') return
 
-      const token = url.searchParams.get('t')
-      if (!token) {
-        return {}
-      }
-
-      try {
-        const params = await this._decryptUrlParams(token, sessionTotp)
-        return {
-          code: params.code,
-          expires: params.expires,
-        }
-      } catch (error) {
-        throw error
-      }
+    const url = new URL(request.url)
+    if (url.pathname !== this.magicLinkPath) {
+      throw new Error(ERRORS.INVALID_MAGIC_LINK_PATH)
     }
-    return {}
+
+    const token = url.searchParams.get('t')
+    if (token) return this._decryptUrlParams(token, sessionTotp)
   }
 
   /**

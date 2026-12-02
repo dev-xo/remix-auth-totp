@@ -9,26 +9,16 @@ Feel free to customize it by passing `validateEmail` method to the TOTPStrategy 
 
 _This can be used to verify that the provided email is not a disposable one._
 
-```ts
-authenticator.use(
-  new TOTPStrategy({
-    validateEmail: async (email) => {
-      // Handle custom email validation.
-      // ...
-    },
-  }),
-)
-```
+Pass an async function that returns `true` for addresses your application accepts.
 
 ## TOTP Generation
 
-The TOTP generation can customized by passing an object called `totpGeneration` to the TOTPStrategy Instance.
+Pass `totpGeneration` to `TOTPStrategy` to customize code generation. Starting with `4.0.1`, a configured `totpGeneration.secret` is used as a seed for a fresh secret on each challenge.
 
 ```ts
 export interface TOTPGenerationOptions {
   /**
-   * The secret used to generate the TOTP.
-   * It should be Base32 encoded (Feel free to use: https://npm.im/thirty-two).
+   * Optional Base32 seed used to derive a fresh secret for each challenge.
    *
    * Defaults to a random Base32 secret.
    * @default random
@@ -37,13 +27,13 @@ export interface TOTPGenerationOptions {
 
   /**
    * The algorithm used to generate the TOTP.
-   * @default 'SHA1'
+   * @default 'SHA-256'
    */
   algorithm?: string
 
   /**
    * The character set used to generate the TOTP.
-   * @default 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+   * @default 'abcdefghijklmnpqrstuvwxyzABCDEFGHIJKLMNPQRSTUVWXYZ123456789'
    */
   charSet?: string
 
@@ -60,21 +50,14 @@ export interface TOTPGenerationOptions {
   period?: number
 
   /**
-   * The max number of attempts the user can try to verify the TOTP.
+   * The number of invalid magic-link tokens allowed by the cookie counter.
+   * Apply server-side rate limiting to login and verification routes.
    * @default 3
    */
   maxAttempts?: number
 }
 
-authenticator.use(
-  new TOTPStrategy({
-    totpGeneration: {
-      digits: 6,
-      period: 60,
-      // ...
-    },
-  }),
-)
+const totpGeneration: TOTPGenerationOptions = { digits: 6, period: 60 }
 ```
 
 ## Custom Error Messages
@@ -119,13 +102,9 @@ export interface CustomErrorsOptions {
   missingSessionTotp?: string
 }
 
-authenticator.use(
-  new TOTPStrategy({
-    customErrors: {
-      requiredEmail: 'Whoops, email is required.',
-    },
-  }),
-)
+const customErrors: CustomErrorsOptions = {
+  requiredEmail: 'Whoops, email is required.',
+}
 ```
 
 ## Strategy Options

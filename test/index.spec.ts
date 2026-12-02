@@ -29,6 +29,7 @@ const BASE_STRATEGY_OPTIONS: Omit<
 }
 
 beforeEach(() => {
+  vi.resetAllMocks()
   vi.useFakeTimers()
 })
 

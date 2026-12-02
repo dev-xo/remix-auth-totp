@@ -4,17 +4,13 @@ Welcome to the Remix Auth TOTP Documentation!
 
 ## List of Contents
 
-- 🚀 [Live Demo](https://totp.devxo.workers.dev) - See it in action.
 - 🏁 [Getting Started](https://github.com/dev-xo/remix-auth-totp/tree/main/docs#getting-started) - Quick setup guide.
-- 🎯 [Examples](https://github.com/dev-xo/remix-auth-totp/blob/main/docs/examples.md) - Community examples.
 - ⚙️ [Customization](https://github.com/dev-xo/remix-auth-totp/blob/main/docs/customization.md) - Configuration options.
 - ☁️ [Cloudflare](https://github.com/dev-xo/remix-auth-totp/blob/main/docs/cloudflare.md) - Cloudflare Workers setup.
 
 ## Getting Started
 
-Remix Auth TOTP exports one required method:
-
-- `sendTOTP` - Sends the TOTP code to the user via email or any other method.
+Pass a `sendTOTP` callback to `TOTPStrategy` to deliver the sign-in code and magic link.
 
 The authentication flow is simple:
 
@@ -25,7 +21,7 @@ The authentication flow is simple:
    <br />
 
 > [!NOTE]
-> Remix Auth TOTP is compatible with Remix v2.0+ and React Router v7.
+> On Node.js, use Node 20 or later. These route examples use React Router v7. For Remix v2, use the equivalent Remix imports and route conventions.
 
 Let's see how we can implement the Strategy into our app.
 
@@ -36,6 +32,7 @@ We'll require an Email Service to send the codes to our users.
 Feel free to use any service of choice, such as [Resend](https://resend.com), [Mailgun](https://www.mailgun.com), [Sendgrid](https://sendgrid.com), etc. The goal is to have a sender function similar to the following one.
 
 ```ts
+// app/lib/email.server.ts
 export type SendEmailBody = {
   sender: {
     name: string
@@ -46,7 +43,7 @@ export type SendEmailBody = {
     email: string
   }[]
   subject: string
-  htmlContent: string
+  textContent: string
 }
 
 export async function sendEmail(body: SendEmailBody) {
@@ -67,15 +64,16 @@ export async function sendEmail(body: SendEmailBody) {
 }
 ```
 
-For a working example, see the [Remix Saas - Email](https://github.com/dev-xo/remix-saas/blob/main/app/modules/email/email.server.ts) implementation using Resend API.
-
 ## Session Storage
 
-We'll require to initialize a new Session Storage to work with. This Session will store user data and everything related to the TOTP authentication.
+Use signed session storage for the authenticated user. The strategy manages the temporary TOTP challenge separately.
 
 ```ts
 // app/lib/auth-session.server.ts
 import { createCookieSessionStorage } from 'react-router' // Or '@remix-run'.
+
+const sessionSecret = process.env.SESSION_SECRET
+if (!sessionSecret) throw new Error('SESSION_SECRET is required.')
 
 export const sessionStorage = createCookieSessionStorage({
   cookie: {
@@ -83,7 +81,7 @@ export const sessionStorage = createCookieSessionStorage({
     sameSite: 'lax',
     path: '/',
     httpOnly: true,
-    secrets: [process.env.SESSION_SECRET],
+    secrets: [sessionSecret],
     secure: process.env.NODE_ENV === 'production',
   },
 })
@@ -93,111 +91,62 @@ export const { getSession, commitSession, destroySession } = sessionStorage
 
 ## Strategy Instance
 
-Now that we have everything set up, we can start implementing the Strategy Instance.
-
-### 1. Implementing Strategy Instance
-
-> [!IMPORTANT]
-> A random 64-character hexadecimal string is required to generate the TOTP codes.
-> You can use a site like https://www.grc.com/passwords.htm to generate a strong secret.
-
-Add a 64-character hex string (0-9, A-F) as the `secret` property in your `.env` file. Example:
-`ENCRYPTION_SECRET=928F416BAFC49B969E62052F00450B6E974B03E86DC6984D1FA787B7EA533227`
+Generate a 64-character hexadecimal encryption key locally with `openssl rand -hex 32`. Store it as `ENCRYPTION_SECRET` in your server environment.
 
 ```ts
 // app/lib/auth.server.ts
 import { Authenticator } from 'remix-auth'
 import { TOTPStrategy } from 'remix-auth-totp'
 import { redirect } from 'react-router'
+import { sendEmail } from '~/lib/email.server'
 import { getSession, commitSession } from '~/lib/auth-session.server'
 
 type User = {
   email: string
 }
 
+const secret = process.env.ENCRYPTION_SECRET
+if (!secret) throw new Error('ENCRYPTION_SECRET is required.')
+
+const strategy = new TOTPStrategy<User>(
+  {
+    secret,
+    emailSentRedirect: '/auth/verify',
+    magicLinkPath: '/auth/verify',
+    successRedirect: '/dashboard',
+    failureRedirect: '/auth/verify',
+    sendTOTP: async ({ email, code, magicLink }) => {
+      const response = await sendEmail({
+        sender: { name: 'Your App', email: 'login@example.com' },
+        to: [{ email }],
+        subject: 'Your sign-in code',
+        textContent: `Your code is ${code}.\n\nSign-in link\n${magicLink}`,
+      })
+      if (!response.ok) throw new Error('Could not send sign-in email.')
+    },
+  },
+  async ({ email, request }) => {
+    const session = await getSession(request.headers.get('Cookie'))
+    session.set('user', { email })
+
+    throw redirect('/dashboard', {
+      headers: { 'Set-Cookie': await commitSession(session) },
+    })
+  },
+)
+
+// Remix Auth 4.1+
 export const authenticator = new Authenticator<User>()
-
-authenticator.use(
-  new TOTPStrategy(
-    {
-      secret: process.env.ENCRYPTION_SECRET,
-      emailSentRedirect: '/verify',
-      magicLinkPath: '/verify',
-      successRedirect: '/dashboard',
-      failureRedirect: '/verify',
-      sendTOTP: async ({ email, code, magicLink }) => {},
-    },
-    async ({ email }) => {},
-  ),
-)
+authenticator.use(strategy)
 ```
 
-> [!TIP]
-> You can customize the cookie behavior by passing a `cookieOptions` property to the `TOTPStrategy` instance. Check [Customization](https://github.com/dev-xo/remix-auth-totp/blob/main/docs/customization.md) to learn more.
-
-### 2: Implementing Strategy Logic
-
-The Strategy Instance requires the following method: `sendTOTP`.
+For Remix Auth 5, use the same strategy with this registration instead.
 
 ```ts
-authenticator.use(
-  new TOTPStrategy(
-    {
-      ...
-      sendTOTP: async ({ email, code, magicLink }) => {
-	// Send email with TOTP code.
-	await sendAuthEmail({ email, code, magicLink })
-      },
-    },
-    async ({ email }) => {},
-  ),
-)
+export const authenticator = new Authenticator({ strategies: { TOTP: strategy } })
 ```
 
-### 3. Handling User Creation
-
-The Strategy returns a `verify` method that allows handling our own logic. This includes creating the user, updating the session, etc.<br />
-
-> [!TIP]
-> When using Cloudflare D1, consider performing user lookups in the `action` or `loader` functions after committing the session. You can pass the `context` binding to a `findOrCreateUserByEmail` function to handle database operations.
-
-This should return the user data that will be stored in Session.
-
-```ts
-authenticator.use(
-  new TOTPStrategy(
-    {
-      ...
-      sendTOTP: async ({ email, code, magicLink }) => {}
-    },
-    async ({ email }) => {
-      // Get user from database.
-      let user = await db.user.findFirst({ where: { email } })
-
-      // Create a new user (if it doesn't exist).
-      if (!user) {
-        user = await db.user.create({
-          data: { email },
-        })
-      }
-
-      // Store user in session.
-      const session = await getSession(request.headers.get("Cookie"));
-      session.set("user", user);
-
-      // Commit session.
-      const sessionCookie = await commitSession(session);
-
-      // Redirect to your authenticated route.
-      throw redirect("/dashboard", {
-        headers: {
-          "Set-Cookie": sessionCookie,
-        },
-      });
-    },
-  ),
-)
-```
+The `verify` callback receives the recipient authenticated by the encrypted challenge. Use that email to look up or create your user before committing the signed application session. If the upgrade interrupts a sign-in, have the user request a fresh code or magic link.
 
 ## Auth Routes
 
@@ -205,10 +154,10 @@ Last but not least, we need to create the routes for the authentication flow.
 
 We'll require the following routes:
 
-- `login.tsx` - Handles the login form submission.
-- `verify.tsx` - Handles the TOTP verification form submission.
-- `logout.tsx` - Handles the logout.
-- `dashboard.tsx` - Handles the authenticated route (optional).
+- `login.tsx` at `/auth/login` handles code requests.
+- `verify.tsx` at `/auth/verify` handles codes and magic links.
+- `logout.tsx` at `/auth/logout` ends the application session.
+- `dashboard.tsx` at `/dashboard` displays the authenticated user's dashboard.
 
 ### `login.tsx`
 
@@ -218,8 +167,9 @@ This route is used to handle the login form submission.
 // app/routes/login.tsx
 import { redirect } from 'react-router'
 import { useFetcher } from 'react-router'
+import type { Route } from './+types/login'
 import { getSession } from '~/lib/auth-session.server'
-import { authenticator } from '~/lib/auth-server'
+import { authenticator } from '~/lib/auth.server'
 
 export async function loader({ request }: Route.LoaderArgs) {
   // Check for existing session.
@@ -281,14 +231,14 @@ export default function Login() {
 
 This route is used to handle the TOTP verification form submission.
 
-For the verify route, we are leveraging `@mjackson/headers` to parse the cookie. Created by Michael Jackson, the CO-Founder of Remix/React Router.
+Install `@mjackson/headers` to read the strategy's error message for display. Pass the strategy's redirect back to the browser so it receives the application session cookie and the updated challenge cookie.
 
 ```tsx
 // app/routes/verify.tsx
 import { redirect, useLoaderData } from 'react-router'
 import { Cookie } from '@mjackson/headers'
-import { Link, useFetcher } from 'react-router'
-import { useState } from 'react'
+import { useFetcher } from 'react-router'
+import type { Route } from './+types/verify'
 import { getSession } from '~/lib/auth-session.server'
 import { authenticator } from '~/lib/auth.server'
 
@@ -303,7 +253,7 @@ export async function loader({ request }: Route.LoaderArgs) {
   const user = session.get('user')
 
   // If the user is already authenticated, redirect to dashboard.
-  if (user) return redirect('/profile')
+  if (user) return redirect('/dashboard')
 
   // Get token from the URL.
   const url = new URL(request.url)
@@ -315,11 +265,7 @@ export async function loader({ request }: Route.LoaderArgs) {
       return await authenticator.authenticate('TOTP', request)
     } catch (error) {
       if (error instanceof Response) return error
-      if (error instanceof Error) {
-        console.error(error)
-        return { authError: error.message }
-      }
-      return { authError: 'Invalid TOTP' }
+      return { authError: 'Could not verify the sign-in link.' }
     }
   }
 
@@ -330,7 +276,6 @@ export async function loader({ request }: Route.LoaderArgs) {
   if (totpCookieValue) {
     const params = new URLSearchParams(totpCookieValue)
     return {
-      authEmail: params.get('email'),
       authError: params.get('error'),
     }
   }
@@ -348,26 +293,13 @@ export async function action({ request }: Route.ActionArgs) {
     // Authenticate the user via TOTP (Form submission).
     return await authenticator.authenticate('TOTP', request)
   } catch (error) {
-    if (error instanceof Response) {
-      const cookie = new Cookie(error.headers.get('Set-Cookie') || '')
-      const totpCookie = cookie.get('_totp')
-
-      if (totpCookie) {
-        const params = new URLSearchParams(totpCookie)
-        return { error: params.get('error') }
-      }
-
-      throw error
-    }
-    return { error: 'Invalid TOTP' }
+    if (error instanceof Response) return error
+    return { authError: 'Could not verify the sign-in code.' }
   }
 }
 
 export default function Verify() {
   const loaderData = useLoaderData<typeof loader>()
-  const [value, setValue] = useState('')
-
-  const authEmail = 'authEmail' in loaderData ? loaderData.authEmail : undefined
   const authError = 'authError' in loaderData ? loaderData.authError : null
 
   const fetcher = useFetcher()
@@ -383,15 +315,13 @@ export default function Verify() {
         <input
           required
           name="code"
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          placeholder="Enter the 6-digit code"
+          placeholder="Enter the 6-character code"
         />
-        <button type="submit">Continue</button>
+        <button type="submit" disabled={isSubmitting}>Continue</button>
       </fetcher.Form>
 
       {/* Request New Code. */}
-      {/* Email input is not required, it's already stored in Session. */}
+      {/* The strategy uses the pending sign-in email when sending a fresh code. */}
       <fetcher.Form method="POST" action="/auth/login">
         <button type="submit">Request new Code</button>
       </fetcher.Form>
@@ -411,6 +341,7 @@ This route is used to destroy the session and redirect to the login page.
 // app/routes/logout.tsx
 import { sessionStorage } from '~/lib/auth-session.server'
 import { redirect } from 'react-router'
+import type { Route } from './+types/logout'
 
 export async function loader({ request }: Route.LoaderArgs) {
   // Get the session.
@@ -435,14 +366,13 @@ import { Link } from 'react-router'
 import { getSession } from '~/lib/auth-session.server'
 import { redirect } from 'react-router'
 import { useLoaderData } from 'react-router'
+import type { Route } from './+types/dashboard'
 
 export async function loader({ request }: Route.LoaderArgs) {
   const session = await getSession(request.headers.get('Cookie'))
   const user = session.get('user')
 
   if (!user) return redirect('/auth/login')
-  console.log('Dashboard user', user)
-
   return { user }
 }
 
@@ -460,15 +390,9 @@ export default function Account() {
 }
 ```
 
-## Next Steps
-
-🎉 Done! You've completed the basic setup.
-
-For a complete implementation example, check out the [React Router v7 Starter Template](https://github.com/dev-xo/remix-auth-totp-starter).
-
 ## Configuration Options
 
-The TOTP Strategy can be customized with various options to fit your needs. See the [customization documentation](https://github.com/dev-xo/remix-auth-totp/blob/main/docs/customization.md) for:
+See the [customization documentation](https://github.com/dev-xo/remix-auth-totp/blob/main/docs/customization.md) for the available TOTP strategy options.
 
 ## Support
 

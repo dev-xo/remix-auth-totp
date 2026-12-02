@@ -1,64 +1,9 @@
-## Cloudflare
+# Cloudflare
 
-A guide to using Remix Auth TOTP with Cloudflare Pages.
+The strategy and its cryptography dependencies use the runtime's Web APIs. [Cloudflare Web Crypto](https://developers.cloudflare.com/workers/runtime-apis/web-crypto/)
 
-### Remix v2 Compiler
+Store the 64-character hexadecimal `ENCRYPTION_SECRET`, the application `SESSION_SECRET`, and any email provider credentials as Cloudflare secrets. Pass the encryption secret to `TOTPStrategy` and the session secret to your application session storage. [Strategy setup](./README.md#strategy-instance) · [Cloudflare bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/)
 
-To use it on the Cloudflare runtime, you'll need to add the following to your `remix.config.js` file to specify the polyfills for a couple of Node built-in modules. See the Remix Docs on [supportNodeBuiltinsPolyfill](https://remix.run/docs/en/main/file-conventions/remix-config#servernodebuiltinspolyfill).
+In the React Router Workers integration, bindings are available in loaders and actions through `context.cloudflare.env`. If your email sender or user lookup needs a binding, capture it when building the strategy for that request. Call `authenticator.authenticate('TOTP', request)` and return any redirect response to the browser. The strategy's callbacks receive the Fetch `Request`. [Cloudflare's React Router guide](https://developers.cloudflare.com/workers/framework-guides/web-apps/react-router/)
 
-### `remix.config.js`
-
-```js
-export default {
-  serverNodeBuiltinsPolyfill: {
-    modules: { buffer: true, crypto: true },
-    globals: {
-      Buffer: true,
-    },
-  },
-}
-```
-
-### AppLoadContext
-
-If you need `context` to be populated with the `AppLoadContext` in `SendTOTPOptions` or `TOTPVerifyParams`, be sure to include it in the call to `authenticate` on the remix-auth `Authenticator`.
-
-```ts
-await authenticator.authenticate('TOTP', request, {
-  successRedirect: '/verify',
-  failureRedirect: new URL(request.url).pathname,
-  context: appLoadContext,
-})
-```
-
-### Using Cloudflare KV for Session Storage
-
-```ts
-const sessionStorage = createWorkersKVSessionStorage({
-  kv: KV,
-  cookie: {
-    name: '_auth',
-    path: '/',
-    sameSite: 'lax',
-    httpOnly: true,
-    secrets: [SESSION_SECRET],
-    secure: ENVIRONMENT === 'production',
-  },
-})
-
-const authenticator = new Authenticator<SessionUser>(sessionStorage)
-
-authenticator.use(
-  new TOTPStrategy(
-    {
-      secret: TOTP_SECRET,
-      sendTOTP: async ({ email, code, magicLink }) => {},
-    },
-    async ({ email }) => {},
-  ),
-)
-```
-
-## Contributing
-
-If you have any suggestions you'd like to share, feel free to open a PR!
+If you use Cloudflare KV for application sessions, create the KV-backed session storage separately and use it in the verification callback to commit the authenticated user session.

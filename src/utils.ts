@@ -1,13 +1,26 @@
 import type { TOTPData, TOTPCookieData } from './index.js'
 import base32Encode from 'base32-encode'
 
-/**
- * TOTP Generation.
- */
-export function generateSecret() {
+export interface TOTPChallengeData extends TOTPData {
+  email: string
+  challengeId: string
+}
+
+/** Generate a fresh TOTP secret even when a seed is configured. */
+export async function generateSecret(seed?: string) {
   const randomBytes = new Uint8Array(32)
   crypto.getRandomValues(randomBytes)
-  return base32Encode(randomBytes, 'RFC4648').toString() as string
+  if (seed === undefined) return base32Encode(randomBytes, 'RFC4648')
+
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(seed),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  )
+  const secret = await crypto.subtle.sign('HMAC', key, randomBytes)
+  return base32Encode(new Uint8Array(secret), 'RFC4648')
 }
 
 // https://github.com/sindresorhus/uint8array-extras/blob/main/index.js#L222
@@ -117,14 +130,23 @@ export function coerceToOptionalTotpSessionData(value: unknown) {
   return undefined
 }
 
-export function assertTOTPData(obj: unknown): asserts obj is TOTPData {
+export function assertTOTPData(
+  obj: unknown,
+  sessionEmail: string,
+): asserts obj is TOTPChallengeData {
   if (
     typeof obj !== 'object' ||
     obj === null ||
     !('secret' in obj) ||
-    typeof (obj as { secret: unknown }).secret !== 'string' ||
+    typeof obj.secret !== 'string' ||
     !('createdAt' in obj) ||
-    typeof (obj as { createdAt: unknown }).createdAt !== 'number'
+    typeof obj.createdAt !== 'number' ||
+    !Number.isFinite(obj.createdAt) ||
+    !('email' in obj) ||
+    obj.email !== sessionEmail ||
+    !('challengeId' in obj) ||
+    typeof obj.challengeId !== 'string' ||
+    !obj.challengeId
   ) {
     throw new Error('Invalid totp data.')
   }

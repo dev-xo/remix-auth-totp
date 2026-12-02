@@ -1,11 +1,9 @@
 # Security Policy
 
-## Supported Versions
+## Security Updates
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 1.0.x   | :white_check_mark: |
+See the [repository security advisories](https://github.com/dev-xo/remix-auth-totp/security/advisories) for affected versions and upgrade guidance.
 
 ## Reporting a Vulnerability
 
-In case of a vulnerability please reach out to active maintainers of the project and report it to them.
+Report vulnerabilities privately through [GitHub’s vulnerability reporting form](https://github.com/dev-xo/remix-auth-totp/security/advisories/new).
