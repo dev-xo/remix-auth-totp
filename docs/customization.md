@@ -38,7 +38,7 @@ export interface TOTPGenerationOptions {
   charSet?: string
 
   /**
-   * The number of digits used to generate the TOTP.
+   * The number of characters in the code.
    * @default 6
    */
   digits?: number
