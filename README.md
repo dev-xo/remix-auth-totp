@@ -12,7 +12,6 @@
   <p>
     <a href="https://github.com/dev-xo/remix-auth-totp/tree/main/docs#getting-started"><strong>Get Started »</strong></a>
     <br/><br/>
-    <a href="https://github.com/dev-xo/remix-auth-totp/tree/main/docs">Documentation</a>
   </p>
 </div>
 
