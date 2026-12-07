@@ -109,7 +109,7 @@ const customErrors: CustomErrorsOptions = {
 
 ## Strategy Options
 
-The Strategy includes a few more options that can be customized.
+Set `magicLinkUrl` from trusted app configuration. Use the `magicLink` value supplied to `sendTOTP` when including a link in your email. If you serve sign-in on several domains, use a strategy with its own configured URL for each trusted domain and route requests only to the matching strategy.
 
 ```ts
 export interface TOTPStrategyOptions {
@@ -131,10 +131,11 @@ export interface TOTPStrategyOptions {
   totpGeneration?: TOTPGenerationOptions
 
   /**
-   * The URL path for the Magic Link.
-   * @default '/magic-link'
+   * The trusted public HTTPS verification URL, or false for code-only sign-in.
+   * Use a URL without credentials, a query string, or a fragment.
+   * Loopback HTTP URLs are supported for local development.
    */
-  magicLinkPath?: string
+  magicLinkUrl: string | false
 
   /**
    * The custom errors configuration.

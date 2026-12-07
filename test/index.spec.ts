@@ -25,7 +25,7 @@ const BASE_STRATEGY_OPTIONS: Omit<
 > = {
   secret: SECRET_ENV,
   sendTOTP,
-  magicLinkPath: MAGIC_LINK_PATH,
+  magicLinkUrl: `${HOST_URL}${MAGIC_LINK_PATH}`,
 }
 
 beforeEach(() => {
@@ -57,6 +57,7 @@ describe('[ Basics ]', () => {
       // @ts-expect-error - Error is expected since missing secret option.
       {
         sendTOTP,
+        magicLinkUrl: false,
         successRedirect: '/verify',
         failureRedirect: '/login',
         emailSentRedirect: '/check-email',
@@ -123,6 +124,45 @@ describe('[ Basics ]', () => {
     await expect(() => strategy.authenticate(request)).rejects.toThrow(
       ERRORS.REQUIRED_FAILURE_REDIRECT_URL,
     )
+  })
+
+  test('Requires an explicit magic-link configuration at runtime.', () => {
+    const options = {
+      secret: SECRET_ENV,
+      sendTOTP,
+      successRedirect: '/account',
+      failureRedirect: '/login',
+      emailSentRedirect: '/verify',
+    }
+    expect(() => {
+      // @ts-expect-error - Assert that untyped callers fail closed as well.
+      new TOTPStrategy(options, verify)
+    }).toThrow(ERRORS.INVALID_MAGIC_LINK_URL)
+  })
+
+  test.each([
+    '/auth/verify',
+    '//app.example.test/auth/verify',
+    'http://app.example.test/auth/verify',
+    'ftp://app.example.test/auth/verify',
+    'https://user:password@app.example.test/auth/verify',
+    'https://*.example.test/auth/verify',
+    'https://app.example.test/auth/verify?next=/account',
+    'https://app.example.test/auth/verify#section',
+  ])('Rejects an invalid magic-link URL (%s).', (magicLinkUrl) => {
+    expect(
+      () =>
+        new TOTPStrategy(
+          {
+            ...BASE_STRATEGY_OPTIONS,
+            magicLinkUrl,
+            successRedirect: '/account',
+            failureRedirect: '/login',
+            emailSentRedirect: '/verify',
+          },
+          verify,
+        ),
+    ).toThrow(ERRORS.INVALID_MAGIC_LINK_URL)
   })
 })
 
@@ -819,6 +859,7 @@ describe('[ TOTP ]', () => {
         },
       )
 
+      if (!sendTOTPOptions.magicLink) throw new Error('Magic link is undefined.')
       const url = new URL(sendTOTPOptions.magicLink)
       const invalidToken = 'eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..invalid.token'
 
@@ -1019,6 +1060,30 @@ describe('[ TOTP ]', () => {
         } else throw reason
       })
     })
+
+    test.each([false, `https://new.example.test${MAGIC_LINK_PATH}`] as const)(
+      'Rejects an existing magic link after configuring %s.',
+      async (magicLinkUrl) => {
+        const { sendTOTPOptions, totpCookie } = await setupGenerateSendTOTP()
+        if (!sendTOTPOptions.magicLink) throw new Error('Magic link is undefined.')
+        const strategy = new TOTPStrategy(
+          {
+            ...BASE_STRATEGY_OPTIONS,
+            magicLinkUrl,
+            successRedirect: '/account',
+            failureRedirect: '/login',
+            emailSentRedirect: '/verify',
+          },
+          verify,
+        )
+        const request = new Request(sendTOTPOptions.magicLink, {
+          headers: { cookie: totpCookie },
+        })
+
+        await expect(strategy.authenticate(request)).rejects.toMatchObject({ status: 302 })
+        expect(verify).not.toHaveBeenCalled()
+      },
+    )
 
     test('Should failure redirect on expired magic-link.', async () => {
       const { strategy, sendTOTPOptions, totpCookie } = await setupGenerateSendTOTP()
@@ -1225,50 +1290,38 @@ describe('[ TOTP ]', () => {
 })
 
 describe('[ Utils ]', () => {
-  test('Should use the origin from the request for the magic-link.', async () => {
-    const samples: Array<[string, string]> = [
-      ['http://localhost/login', 'http://localhost/magic-link\\?t='],
-      ['http://localhost:3000/login', 'http://localhost:3000/magic-link\\?t='],
-      ['http://127.0.0.1/login', 'http://127\\.0\\.0\\.1/magic-link\\?t='],
-      ['http://127.0.0.1:3000/login', 'http://127\\.0\\.0\\.1:3000/magic-link\\?t='],
-      ['http://localhost:8788/signin', 'http://localhost:8788/magic-link\\?t='],
-      ['https://host.com/login', 'https://host\\.com/magic-link\\?t='],
-      ['https://host.com:3000/login', 'https://host\\.com:3000/magic-link\\?t='],
-    ]
-
-    for (const [requestUrl, magicLinkBase] of samples) {
-      let capturedMagicLink: string | undefined
-
-      // Mock sendTOTP to capture the generated magic link.
-      sendTOTP.mockImplementation(async (options: SendTOTPOptions) => {
-        capturedMagicLink = options.magicLink
-      })
-
+  test.each([
+    ['https://other.example.test/login', 'https://public.example.test:8443/auth/verify'],
+    ['http://127.0.0.1:3000/login', 'https://public.example.test/auth/verify'],
+    ['http://localhost:3000/login', 'http://localhost:3000/auth/verify'],
+  ])(
+    'Uses the configured magic-link URL for a request to %s.',
+    async (requestUrl, magicLinkUrl) => {
       const strategy = new TOTPStrategy(
         {
           ...BASE_STRATEGY_OPTIONS,
+          magicLinkUrl,
           successRedirect: '/verify',
           failureRedirect: '/login',
           emailSentRedirect: '/check-email',
         },
         verify,
       )
-
-      const formData = new FormData()
-      formData.append(FORM_FIELDS.EMAIL, DEFAULT_EMAIL)
       const request = new Request(requestUrl, {
         method: 'POST',
-        body: formData,
+        body: new URLSearchParams({ email: DEFAULT_EMAIL }),
       })
 
-      await strategy.authenticate(request).catch(() => {
-        // We expect this to throw since it redirects.
-        expect(capturedMagicLink).toBeDefined()
-        const regex = new RegExp(`^${magicLinkBase}[A-Za-z0-9_\\-\\.]+$`)
-        expect(capturedMagicLink).toMatch(regex)
-      })
-    }
-  })
+      await expect(strategy.authenticate(request)).rejects.toMatchObject({ status: 302 })
+      expect(sendTOTP).toHaveBeenCalledOnce()
+      const [{ magicLink }] = sendTOTP.mock.calls[0] as [SendTOTPOptions]
+      if (!magicLink) throw new Error('Magic link is undefined.')
+      const url = new URL(magicLink)
+      expect(url.searchParams.get('t')).toBeTruthy()
+      url.search = ''
+      expect(url.href).toBe(magicLinkUrl)
+    },
+  )
 
   test('Should throw an error on invalid secret.', async () => {
     const secrets = [

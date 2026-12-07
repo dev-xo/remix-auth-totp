@@ -104,9 +104,9 @@ export interface SendTOTPOptions {
   code: string
 
   /**
-   * The Magic Link URL.
+   * The sign-in link, when magic links are enabled.
    */
-  magicLink: string
+  magicLink?: string
 
   /**
    * The request to generate the TOTP.
@@ -199,10 +199,10 @@ export interface TOTPStrategyOptions {
   totpGeneration?: TOTPGenerationOptions
 
   /**
-   * The URL path for the Magic Link.
-   * @default '/magic-link'
+   * The trusted public HTTPS verification URL, or false for code-only sign-in.
+   * Loopback HTTP URLs are supported for local development.
    */
-  magicLinkPath?: string
+  magicLinkUrl: string | false
 
   /**
    * The custom errors configuration.
@@ -284,12 +284,36 @@ interface MagicLinkParams {
 
   /** The challenge that issued this magic link. */
   challengeId: string
+
+  /** The configured public origin used when issuing the link. */
+  origin: string
 }
 
 const TOTP_JWE_HEADER = { alg: 'dir', enc: 'A256GCM' }
 const TOTP_JWE_OPTIONS = {
   keyManagementAlgorithms: [TOTP_JWE_HEADER.alg],
   contentEncryptionAlgorithms: [TOTP_JWE_HEADER.enc],
+}
+
+function parseMagicLinkUrl(value: string): URL {
+  if (typeof value !== 'string' || !URL.canParse(value)) {
+    throw new Error(ERRORS.INVALID_MAGIC_LINK_URL)
+  }
+
+  const url = new URL(value)
+  const localHttp =
+    url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+  if (
+    (url.protocol !== 'https:' && !localHttp) ||
+    url.hostname.includes('*') ||
+    url.username ||
+    url.password ||
+    /[?#]/.test(value)
+  ) {
+    throw new Error(ERRORS.INVALID_MAGIC_LINK_URL)
+  }
+
+  return url
 }
 
 /**
@@ -437,7 +461,7 @@ export class TOTPStrategy<User> extends Strategy<User, TOTPVerifyParams> {
   private readonly cookieOptions: Omit<SetCookieInit, 'name' | 'value'> | undefined
   private readonly totpGeneration: Pick<TOTPGenerationOptions, 'secret'> &
     Required<Omit<TOTPGenerationOptions, 'secret'>>
-  private readonly magicLinkPath: string
+  private readonly magicLinkUrl: URL | undefined
   private readonly customErrors: Required<CustomErrorsOptions>
   private readonly emailFieldKey: string
   private readonly codeFieldKey: string
@@ -470,7 +494,8 @@ export class TOTPStrategy<User> extends Strategy<User, TOTPVerifyParams> {
     super(verify)
     this.secret = options.secret
     this.cookieOptions = options.cookieOptions || {}
-    this.magicLinkPath = options.magicLinkPath ?? '/magic-link'
+    this.magicLinkUrl =
+      options.magicLinkUrl === false ? undefined : parseMagicLinkUrl(options.magicLinkUrl)
     this.emailFieldKey = options.emailFieldKey ?? FORM_FIELDS.EMAIL
     this.codeFieldKey = options.codeFieldKey ?? FORM_FIELDS.CODE
     this.sendTOTP = options.sendTOTP
@@ -569,7 +594,7 @@ export class TOTPStrategy<User> extends Strategy<User, TOTPVerifyParams> {
     try {
       if (email) {
         // Generate the TOTP.
-        const { code, jwe, magicLink } = await this._generateTOTP({ email, request })
+        const { code, jwe, magicLink } = await this._generateTOTP(email)
 
         // Send the TOTP to the user.
         await this.sendTOTP({
@@ -722,10 +747,9 @@ export class TOTPStrategy<User> extends Strategy<User, TOTPVerifyParams> {
   /**
    * Generates the TOTP.
    * @param email - The email address.
-   * @param request - The request object.
    * @returns The TOTP data.
    */
-  private async _generateTOTP({ email, request }: { email: string; request: Request }) {
+  private async _generateTOTP(email: string) {
     const isValidEmail = await this.validateEmail(email)
     if (!isValidEmail) throw new Error(this.customErrors.invalidEmail)
 
@@ -742,7 +766,7 @@ export class TOTPStrategy<User> extends Strategy<User, TOTPVerifyParams> {
       .setProtectedHeader(TOTP_JWE_HEADER)
       .encrypt(asJweKey(this.secret))
 
-    const magicLink = await this._generateMagicLink({ code, challengeId, request })
+    const magicLink = await this._generateMagicLink(code, challengeId)
 
     return {
       code,
@@ -766,10 +790,12 @@ export class TOTPStrategy<User> extends Strategy<User, TOTPVerifyParams> {
   /**
    * Decrypts and validates magic link parameters.
    * @param encrypted - The encrypted JWE token.
+   * @param expectedOrigin - The configured public origin.
    * @returns The decrypted and validated parameters.
    */
   private async _decryptUrlParams(
     encrypted: string,
+    expectedOrigin: string,
     sessionTotp?: TOTPCookieData,
   ): Promise<MagicLinkParams> {
     try {
@@ -785,7 +811,8 @@ export class TOTPStrategy<User> extends Strategy<User, TOTPVerifyParams> {
         !params.code ||
         !Number.isFinite(params.expires) ||
         typeof params.challengeId !== 'string' ||
-        !params.challengeId
+        !params.challengeId ||
+        params.origin !== expectedOrigin
       ) {
         throw new Error('Invalid magic-link format.')
       }
@@ -807,24 +834,18 @@ export class TOTPStrategy<User> extends Strategy<User, TOTPVerifyParams> {
    * Generates the magic link.
    * @param code - The TOTP code.
    * @param challengeId - The challenge that issued the magic link.
-   * @param request - The request object.
    * @returns The magic link.
    */
-  private async _generateMagicLink({
-    code,
-    challengeId,
-    request,
-  }: {
-    code: string
-    challengeId: string
-    request: Request
-  }) {
-    const url = new URL(this.magicLinkPath ?? '/', new URL(request.url).origin)
+  private async _generateMagicLink(code: string, challengeId: string): Promise<string | undefined> {
+    if (!this.magicLinkUrl) return
+
+    const url = new URL(this.magicLinkUrl.href)
 
     const params: MagicLinkParams = {
       code,
       expires: Date.now() + this.totpGeneration.period * 1000,
       challengeId,
+      origin: url.origin,
     }
 
     const encrypted = await this._encryptUrlParams(params)
@@ -842,15 +863,15 @@ export class TOTPStrategy<User> extends Strategy<User, TOTPVerifyParams> {
     request: Request,
     sessionTotp?: TOTPCookieData,
   ): Promise<MagicLinkParams | undefined> {
-    if (request.method !== 'GET') return
+    if (request.method !== 'GET' || !this.magicLinkUrl) return
 
     const url = new URL(request.url)
-    if (url.pathname !== this.magicLinkPath) {
+    if (url.pathname !== this.magicLinkUrl.pathname) {
       throw new Error(ERRORS.INVALID_MAGIC_LINK_PATH)
     }
 
     const token = url.searchParams.get('t')
-    if (token) return this._decryptUrlParams(token, sessionTotp)
+    if (token) return this._decryptUrlParams(token, this.magicLinkUrl.origin, sessionTotp)
   }
 
   /**

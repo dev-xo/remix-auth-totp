@@ -15,6 +15,7 @@ test.each(['code', 'magic link'])(
       {
         secret: SECRET_ENV,
         sendTOTP,
+        magicLinkUrl: method === 'code' ? false : `${HOST_URL}/verify`,
         emailSentRedirect: '/verify',
         successRedirect: '/account',
         failureRedirect: '/login',
@@ -49,25 +50,31 @@ test.each(['code', 'magic link'])(
     expect(sendTOTP).toHaveBeenCalledOnce()
     const [{ email, code, magicLink }] = sendTOTP.mock.calls[0]
     expect(challenge.email).toBe(email)
-    const token = new URL(magicLink).searchParams.get('t')
-    const { plaintext: linkPlaintext } = await compactDecrypt(
-      token ?? '',
-      asJweKey(SECRET_ENV),
-    )
-    expect(JSON.parse(new TextDecoder().decode(linkPlaintext))).toMatchObject({
-      challengeId: challenge.challengeId,
-      code,
-    })
-
     const headers = { cookie: issued.headers.get('Set-Cookie') ?? '' }
-    const request =
-      method === 'code'
-        ? new Request(`${HOST_URL}/verify`, {
-            method: 'POST',
-            headers,
-            body: new URLSearchParams({ code }),
-          })
-        : new Request(magicLink, { headers })
+    let request: Request
+    if (method === 'code') {
+      expect(magicLink).toBeUndefined()
+      request = new Request(`${HOST_URL}/verify`, {
+        method: 'POST',
+        headers,
+        body: new URLSearchParams({ code }),
+      })
+    } else {
+      if (!magicLink) throw new Error('Expected a magic link.')
+      const link = new URL(magicLink)
+      const { plaintext: linkPlaintext } = await compactDecrypt(
+        link.searchParams.get('t') ?? '',
+        asJweKey(SECRET_ENV),
+      )
+      expect(JSON.parse(new TextDecoder().decode(linkPlaintext))).toMatchObject({
+        challengeId: challenge.challengeId,
+        code,
+        origin: HOST_URL,
+      })
+      // The app server can receive an internal URL behind a reverse proxy.
+      const internalUrl = new URL(link.pathname + link.search, 'http://localhost:3000')
+      request = new Request(internalUrl, { headers })
+    }
 
     const redirect = await authenticator
       .authenticate('TOTP', request)

@@ -35,11 +35,11 @@ npm install remix-auth-totp
 
 Please, read the [Getting Started Documentation](https://github.com/dev-xo/remix-auth-totp/tree/main/docs#remix-auth-totp-documentation) in order to set up **Remix Auth TOTP** in your application.
 
-## Upgrading from 4.0.0
+## Upgrading to 5.0.0
 
-Upgrade to `4.0.1` for the email verification fix. The strategy verifies the recipient from the encrypted challenge for both typed codes and magic links. Each magic link is tied to the challenge that issued it, and each challenge uses a fresh TOTP secret.
+Replace `magicLinkPath` with `magicLinkUrl`, the full public HTTPS URL of your verification route, such as `https://app.example.com/auth/verify`. The strategy uses this trusted URL for every emailed sign-in link.
 
-Users with a pending code or magic link issued before the upgrade must request a new one. This release also updates the TOTP, cookie, and encryption dependencies. On Node.js, the package requires Node 20 or later and supports Remix Auth `^4.1.0` and `^5.0.0`. The setup guide shows registration for both versions.
+For code-only sign-in, set `magicLinkUrl: false` and include the link in `sendTOTP` emails only when `magicLink` is present. Users with a pending magic link from before the upgrade need to request a new one. [Strategy setup](./docs/README.md#strategy-instance)
 
 ## Support
 

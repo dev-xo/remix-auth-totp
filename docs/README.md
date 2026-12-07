@@ -10,7 +10,7 @@ Welcome to the Remix Auth TOTP Documentation!
 
 ## Getting Started
 
-Pass a `sendTOTP` callback to `TOTPStrategy` to deliver the sign-in code and magic link.
+Pass a `sendTOTP` callback to `TOTPStrategy` to deliver the sign-in code and optional magic link.
 
 In an existing React Router v7 framework app, install the packages used by this guide.
 
@@ -58,7 +58,7 @@ export const sendSignInEmail: SendTOTP = async ({ email, code, magicLink }) => {
       from,
       to: [email],
       subject: 'Your sign-in code',
-      text: `Your code is ${code}.\n\nSign-in link\n${magicLink}`,
+      text: `Your code is ${code}.${magicLink ? `\n\nSign-in link\n${magicLink}` : ''}`,
     }),
   })
   if (!response.ok) throw new Error('Could not send sign-in email.')
@@ -94,6 +94,8 @@ export const { getSession, commitSession, destroySession } = sessionStorage
 
 Generate a 64-character hexadecimal encryption key locally with `openssl rand -hex 32`. Store it as `ENCRYPTION_SECRET` in your server environment.
 
+Set `magicLinkUrl` to the public HTTPS address of your verification route. For local development, use a loopback URL such as `http://localhost:5173/auth/verify`. Set `magicLinkUrl: false` to use only typed codes.
+
 ```ts
 // app/lib/auth.server.ts
 import { Authenticator } from 'remix-auth'
@@ -114,7 +116,7 @@ const strategy = new TOTPStrategy<User>(
     secret,
     cookieOptions: process.env.NODE_ENV === 'production' ? { secure: true } : {},
     emailSentRedirect: '/auth/verify',
-    magicLinkPath: '/auth/verify',
+    magicLinkUrl: 'https://app.example.com/auth/verify',
     successRedirect: '/dashboard',
     failureRedirect: '/auth/verify',
     sendTOTP: sendSignInEmail,
@@ -157,7 +159,7 @@ export default [
 ] satisfies RouteConfig
 ```
 
-Serve these routes from your app's public HTTPS origin in production. The strategy builds the magic link from the incoming request's origin.
+Serve sign-in and verification on the same public host so the browser sends the challenge cookie when the user opens the link.
 
 ### `login.tsx`
 
